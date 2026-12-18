@@ -1,1 +1,1 @@
-const CONFIG={channel:'ISI_CHANNEL_ID',refresh:15000};
+const CONFIG={channel:'3624352',refresh:15000};

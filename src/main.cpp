@@ -3,6 +3,7 @@
 #include <HTTPClient.h>
 #include <DHT.h>
 #include <stdlib.h>
+#include <time.h>
 #include "secrets.h"
 
 const char* THINGSPEAK_SERVER = "https://api.thingspeak.com/update";
@@ -79,6 +80,8 @@ unsigned long waktuMulaiTesLed = 0;
 bool statusKedipKuning = false;
 bool tesLedAktif = true;
 bool wifiSebelumnyaTerkoneksi = false;
+bool sinkronisasiNtpDimulai = false;
+bool logMenungguNtp = false;
 
 void setLedStatus(bool hijau, bool kuning, bool merah) {
   digitalWrite(LED_HIJAU, hijau ? HIGH : LOW);
@@ -258,6 +261,7 @@ bool kirimKeThingSpeak(const DataRingkasan& data) {
   HTTPClient http;
   http.setConnectTimeout(5000);
   http.setTimeout(5000);
+  http.useBuiltinCACertBundle();
   if (!http.begin(url)) {
     Serial.printf("[THINGSPEAK] Gagal memulai HTTP untuk ID #%lu.\n", data.id);
     return false;
@@ -276,8 +280,9 @@ bool kirimKeThingSpeak(const DataRingkasan& data) {
                         entryId > 0;
 
   if (!berhasil) {
-    Serial.printf("[THINGSPEAK] Gagal ID #%lu: HTTP %d, respons=\"%s\".\n",
-                  data.id, httpCode, response.c_str());
+    Serial.printf("[THINGSPEAK] Gagal ID #%lu: HTTP %d (%s), respons=\"%s\".\n",
+                  data.id, httpCode, HTTPClient::errorToString(httpCode).c_str(),
+                  response.c_str());
     return false;
   }
 
@@ -289,6 +294,19 @@ bool kirimKeThingSpeak(const DataRingkasan& data) {
 
 void prosesAntrean() {
   if (jumlahAntrean == 0 || WiFi.status() != WL_CONNECTED) return;
+  time_t waktuSekarang;
+  time(&waktuSekarang);
+  if (waktuSekarang <= 1600000000) {
+    if (!logMenungguNtp) {
+      Serial.println("[NTP] Menunggu sinkronisasi waktu sebelum koneksi HTTPS.");
+      logMenungguNtp = true;
+    }
+    return;
+  }
+  if (logMenungguNtp) {
+    Serial.println("[NTP] Waktu tersinkron; melanjutkan pengiriman antrean.");
+    logMenungguNtp = false;
+  }
   if (millis() - waktuTerakhirKirimAntrean < INTERVAL_KIRIM_ANTREAN) return;
 
   waktuTerakhirKirimAntrean = millis();
@@ -306,6 +324,11 @@ void perbaruiKoneksiWiFi() {
     if (!wifiSebelumnyaTerkoneksi) {
       Serial.print("[WIFI] Terhubung. IP: ");
       Serial.println(WiFi.localIP());
+      if (!sinkronisasiNtpDimulai) {
+        configTime(0, 0, "pool.ntp.org", "time.nist.gov");
+        sinkronisasiNtpDimulai = true;
+        Serial.println("[NTP] Sinkronisasi waktu dimulai secara non-blocking.");
+      }
     }
     wifiSebelumnyaTerkoneksi = true;
     return;

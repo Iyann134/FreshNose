@@ -1,1 +1,89 @@
-<!doctype html><html lang="id"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>FreshNose</title><link rel="stylesheet" href="style.css"><script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.min.js"></script></head><body><header><b>🌿 FreshNose</b><span id="connection">Menunggu data</span></header><main><h1>Monitoring buah pisang</h1><p>Electronic Nose · Informatika ITERA</p><section class="hero"><small>STATUS SENSOR</small><h2 id="status">Belum tersedia</h2><p id="updated">—</p><button id="refresh">Refresh data</button></section><section class="grid" id="metrics"></section><section class="grid charts"><article><h3>Sensor gas (ADC)</h3><canvas id="gas"></canvas></article><article><h3>Suhu dan kelembapan</h3><canvas id="env"></canvas></article></section><article><h3>Sesi pemantauan lokal</h3><input id="label" placeholder="Label sampel"><button id="start">Mulai</button> <button id="reset">Reset</button><p id="session">Belum dimulai</p></article><article><h3>Prediksi sisa umur simpan</h3><p>Belum tersedia — menunggu dataset dan validasi model.</p></article><article><h3>Riwayat pengukuran</h3><select id="limit"><option>15</option><option>50</option><option selected>100</option></select> <button id="csv">Download CSV</button><div class="scroll"><table><thead><tr><th>Waktu cloud (WIB)</th><th>ID</th><th>Suhu</th><th>RH</th><th>MQ135</th><th>MQ3</th><th>Status</th></tr></thead><tbody id="rows"></tbody></table></div></article><p>Ambang ADC sementara, bukan jaminan keamanan konsumsi. Waktu cloud dapat berbeda dari waktu pengukuran offline.</p></main><script src="config.js"></script><script src="script.js"></script></body></html>
+<!doctype html>
+<html lang="id">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>FreshNose</title>
+  <link rel="stylesheet" href="style.css">
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.min.js"></script>
+</head>
+<body>
+  <header>
+    <b>🌿 FreshNose</b>
+    <span id="connection" aria-live="polite">Menunggu data</span>
+  </header>
+
+  <main>
+    <h1>Monitoring buah pisang</h1>
+    <p>Electronic Nose · Informatika ITERA</p>
+
+    <section class="hero status-invalid" id="status-card" aria-live="polite">
+      <small>STATUS SENSOR</small>
+      <h2 id="status">Data tidak valid</h2>
+      <p id="status-note">Status dihitung oleh website dari data sensor ThingSpeak, bukan dikirim langsung oleh LED ESP32.</p>
+      <p id="updated">Waktu diterima cloud: —</p>
+      <button id="refresh" type="button">Refresh data</button>
+    </section>
+
+    <section class="grid" id="metrics" aria-label="Pembacaan sensor"></section>
+
+    <section class="grid charts">
+      <article>
+        <h3>Sensor gas (ADC)</h3>
+        <canvas id="gas"></canvas>
+      </article>
+      <article>
+        <h3>Suhu dan kelembapan</h3>
+        <canvas id="env"></canvas>
+      </article>
+    </section>
+
+    <article>
+      <h3>Sesi pemantauan lokal</h3>
+      <input id="label" placeholder="Label sampel" aria-label="Label sampel">
+      <button id="start" type="button">Mulai</button>
+      <button id="reset" type="button">Reset</button>
+      <p id="session">Belum dimulai</p>
+    </article>
+
+    <article>
+      <h3>Prediksi sisa umur simpan</h3>
+      <p>Belum tersedia — menunggu dataset dan validasi model.</p>
+    </article>
+
+    <article>
+      <h3>Riwayat pengukuran</h3>
+      <select id="limit" aria-label="Jumlah riwayat">
+        <option value="15">15</option>
+        <option value="50">50</option>
+        <option value="100" selected>100</option>
+      </select>
+      <button id="csv" type="button">Download CSV</button>
+      <div class="scroll">
+        <table>
+          <thead>
+            <tr>
+              <th>Waktu diterima cloud (WIB)</th>
+              <th>ID</th>
+              <th>Suhu (°C)</th>
+              <th>Kelembapan (%)</th>
+              <th>MQ-135 (ADC)</th>
+              <th>MQ-3 (ADC)</th>
+              <th>Status website</th>
+            </tr>
+          </thead>
+          <tbody id="rows"></tbody>
+        </table>
+      </div>
+    </article>
+
+    <p class="disclaimer">
+      Ambang ADC masih sementara dan bukan jaminan keamanan konsumsi.
+      Timestamp menunjukkan waktu data diterima ThingSpeak; data offline dapat diterima lebih lambat.
+    </p>
+  </main>
+
+  <script src="config.js"></script>
+  <script src="script.js"></script>
+</body>
+</html>
