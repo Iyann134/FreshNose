@@ -255,8 +255,7 @@ bool kirimKeThingSpeak(const DataRingkasan& data) {
                "&field2=" + String(data.kelembapan, 1) +
                "&field3=" + String(data.mq135) +
                "&field4=" + String(data.mq3) +
-               "&field5=" + String(data.id) +
-               "&field6=" + String(data.status);
+               "&field5=" + String(data.id);
 
   HTTPClient http;
   http.setConnectTimeout(5000);
