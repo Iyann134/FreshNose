@@ -3,11 +3,8 @@
 #include <HTTPClient.h>
 #include <DHT.h>
 #include <stdlib.h>
+#include "secrets.h"
 
-// Replace these placeholders with your local credentials before flashing.
-const char* WIFI_SSID = "YOUR_2_4_GHZ_WIFI_SSID";
-const char* WIFI_PASSWORD = "YOUR_WIFI_PASSWORD";
-const char* THINGSPEAK_API_KEY = "YOUR_THINGSPEAK_WRITE_API_KEY";
 const char* THINGSPEAK_SERVER = "https://api.thingspeak.com/update";
 
 #define DHTPIN 27
