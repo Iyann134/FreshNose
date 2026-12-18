@@ -1,381 +1,42 @@
 #include <Arduino.h>
-#include <WiFi.h>
-#include <HTTPClient.h>
 #include <DHT.h>
-#include <stdlib.h>
-
-// Replace these placeholders with your local credentials before flashing.
-const char* WIFI_SSID = "YOUR_2_4_GHZ_WIFI_SSID";
-const char* WIFI_PASSWORD = "YOUR_WIFI_PASSWORD";
-const char* THINGSPEAK_API_KEY = "YOUR_THINGSPEAK_WRITE_API_KEY";
-const char* THINGSPEAK_SERVER = "https://api.thingspeak.com/update";
-
-#define DHTPIN 27
-#define DHTTYPE DHT22
-#define MQ135_PIN 34
-#define MQ3_PIN 35
-#define LED_HIJAU 18
-#define LED_KUNING 19
-#define LED_MERAH 23
-
-const int BATAS_MQ135_SEDANG = 1200;
-const int BATAS_MQ135_TINGGI = 2200;
-const int BATAS_MQ3_SEDANG = 1200;
-const int BATAS_MQ3_TINGGI = 2200;
-
-const unsigned long INTERVAL_BACA_SENSOR = 5000;
-const unsigned long INTERVAL_THINGSPEAK = 30000;
-const unsigned long INTERVAL_KIRIM_ANTREAN = 16000;
-const unsigned long INTERVAL_RECONNECT = 15000;
-const unsigned long INTERVAL_KEDIP_LED = 400;
-const unsigned long DURASI_TES_LED = 800;
-const int JUMLAH_SAMPEL_AVG = 5;
-const int MAX_ANTREAN = 30;
-
-enum StatusKesegaran : uint8_t {
-  SEGAR = 0,
-  MENURUN = 1,
-  SEGERA_PERIKSA = 2
-};
-
-struct DataRingkasan {
-  unsigned long id;
-  float suhu;
-  float kelembapan;
-  int mq135;
-  int mq3;
-  uint8_t status;
-};
-
-DHT dht(DHTPIN, DHTTYPE);
-
-float bufferSuhu[JUMLAH_SAMPEL_AVG] = {0};
-float bufferKelembapan[JUMLAH_SAMPEL_AVG] = {0};
-int bufferMQ135[JUMLAH_SAMPEL_AVG] = {0};
-int bufferMQ3[JUMLAH_SAMPEL_AVG] = {0};
-int indeksBuffer = 0;
-int jumlahSampel = 0;
-
-float suhuRataRata = 0.0f;
-float kelembapanRataRata = 0.0f;
-int mq135RataRata = 0;
-int mq3RataRata = 0;
-bool dataValid = false;
-
-unsigned long idPengukuranTerakhir = 0;
-unsigned long idPengukuranTerkirim = 0;
-uint8_t statusKesegaran = SEGAR;
-uint8_t kandidatStatus = SEGAR;
-int jumlahKonfirmasiStatus = 0;
-
-DataRingkasan antreanOffline[MAX_ANTREAN];
-int headAntrean = 0;
-int tailAntrean = 0;
-int jumlahAntrean = 0;
-
-unsigned long waktuTerakhirSensor = 0;
-unsigned long waktuTerakhirThingSpeak = 0;
-unsigned long waktuTerakhirKirimAntrean = 0;
-unsigned long waktuTerakhirReconnect = 0;
-unsigned long waktuTerakhirKedip = 0;
-unsigned long waktuMulaiTesLed = 0;
-bool statusKedipKuning = false;
-bool tesLedAktif = true;
-bool wifiSebelumnyaTerkoneksi = false;
-
-void setLedStatus(bool hijau, bool kuning, bool merah) {
-  digitalWrite(LED_HIJAU, hijau ? HIGH : LOW);
-  digitalWrite(LED_KUNING, kuning ? HIGH : LOW);
-  digitalWrite(LED_MERAH, merah ? HIGH : LOW);
+#include <WiFi.h>
+#include <WiFiClientSecure.h>
+#include <HTTPClient.h>
+#include <time.h>
+#include "secrets.h"
+DHT dht(27,DHT22);
+constexpr int MQ135=34,MQ3=35,GREEN=18,YELLOW=19,RED=23;
+constexpr unsigned long WARMUP=300000, SAMPLE=5000, RECORD=60000, SEND=20000;
+struct Data {float t,h; int a,b,status,valid; unsigned long id,uptime;};
+Data latest{}, queue[30]; int head=0,count=0;
+float ts[5],hs[5]; int as[5],bs[5],pos=0,n=0,nt=0,nh=0,pt=0,ph=0;
+int candidate=0,confirm=0; unsigned long lastSample=0,lastRecord=0,lastSend=0,lastWifi=0;
+void leds(){digitalWrite(GREEN,latest.status==1);digitalWrite(RED,latest.status==3);digitalWrite(YELLOW,latest.status==2||(latest.status==0&&(millis()/400)%2));}
+void sample(){
+ float t=dht.readTemperature(),h=dht.readHumidity(); int a=analogRead(MQ135),b=analogRead(MQ3);
+ bool tv=isfinite(t)&&t>=0&&t<=60,hv=isfinite(h)&&h>=0&&h<=100;
+ bool gas=a>0&&a<4095&&b>0&&b<4095;
+ if(tv){ts[pt]=t;pt=(pt+1)%5;nt=min(nt+1,5);} if(hv){hs[ph]=h;ph=(ph+1)%5;nh=min(nh+1,5);}
+ if(gas){as[pos]=a;bs[pos]=b;pos=(pos+1)%5;n=min(n+1,5);}
+ float st=0,sh=0;int sa=0,sb=0;for(int i=0;i<nt;i++)st+=ts[i];for(int i=0;i<nh;i++)sh+=hs[i];for(int i=0;i<n;i++){sa+=as[i];sb+=bs[i];}
+ latest.t=tv?st/nt:NAN;latest.h=hv?sh/nh:NAN;latest.a=gas?sa/n:-1;latest.b=gas?sb/n:-1;
+ bool ready=gas&&n==5&&millis()>=WARMUP;latest.valid=(tv?1:0)|(hv?2:0)|(ready?4:0);
+ int next=0;if(ready){int m=max(latest.a,latest.b);next=m>=2200?3:m>=1200?2:1;}
+ if(!next){latest.status=0;candidate=0;confirm=0;}else{if(candidate!=next){candidate=next;confirm=1;}else if(confirm<2)confirm++;if(confirm>=2)latest.status=next;}
+ latest.id++;latest.uptime=millis()/1000;
+ Serial.printf("[SENSOR] #%lu T %.1f H %.1f MQ135 %d MQ3 %d status %d valid %d queue %d\n",latest.id,latest.t,latest.h,latest.a,latest.b,latest.status,latest.valid,count);
 }
-
-const char* namaStatus(uint8_t status) {
-  switch (status) {
-    case SEGAR: return "Segar";
-    case MENURUN: return "Kualitas mulai menurun";
-    case SEGERA_PERIKSA: return "Perlu segera diperiksa/dikonsumsi";
-    default: return "Tidak diketahui";
-  }
+void enqueue(){if(!latest.id)return;if(count==30){head=(head+1)%30;count--;Serial.println("[OFFLINE] oldest dropped");}queue[(head+count)%30]=latest;count++;}
+bool sendData(const Data &d){
+ if(!strlen(THINGSPEAK_ROOT_CA)){Serial.println("[CLOUD] root CA belum diisi");return false;}
+ WiFiClientSecure client;client.setCACert(THINGSPEAK_ROOT_CA);HTTPClient http;http.setTimeout(5000);
+ if(!http.begin(client,"https://api.thingspeak.com/update"))return false;
+ http.addHeader("Content-Type","application/x-www-form-urlencoded");String body="api_key="+String(THINGSPEAK_WRITE_API_KEY);
+ if(isfinite(d.t))body+="&field1="+String(d.t,1);if(isfinite(d.h))body+="&field2="+String(d.h,1);
+ if(d.a>=0)body+="&field3="+String(d.a);if(d.b>=0)body+="&field4="+String(d.b);
+ body+="&field5="+String(d.id)+"&field6="+String(d.status)+"&field7="+String(d.uptime)+"&field8="+String(d.valid);
+ int code=http.POST(body);String response=http.getString();http.end();bool ok=code==200&&response.toInt()>0;Serial.printf("[CLOUD] HTTP %d %s\n",code,ok?"SUCCESS":"FAILED");return ok;
 }
-
-void perbaruiLed() {
-  if (tesLedAktif) return;
-
-  if (!dataValid) {
-    if (millis() - waktuTerakhirKedip >= INTERVAL_KEDIP_LED) {
-      waktuTerakhirKedip = millis();
-      statusKedipKuning = !statusKedipKuning;
-      setLedStatus(false, statusKedipKuning, false);
-    }
-    return;
-  }
-
-  if (statusKesegaran == SEGAR) {
-    setLedStatus(true, false, false);
-  } else if (statusKesegaran == MENURUN) {
-    setLedStatus(false, true, false);
-  } else {
-    setLedStatus(false, false, true);
-  }
-}
-
-uint8_t hitungStatus() {
-  if (mq135RataRata >= BATAS_MQ135_TINGGI || mq3RataRata >= BATAS_MQ3_TINGGI) {
-    return SEGERA_PERIKSA;
-  }
-  if (mq135RataRata >= BATAS_MQ135_SEDANG || mq3RataRata >= BATAS_MQ3_SEDANG) {
-    return MENURUN;
-  }
-  return SEGAR;
-}
-
-void evaluasiStatus() {
-  const uint8_t statusBaru = hitungStatus();
-  if (statusBaru == statusKesegaran) {
-    kandidatStatus = statusBaru;
-    jumlahKonfirmasiStatus = 0;
-    return;
-  }
-
-  if (statusBaru != kandidatStatus) {
-    kandidatStatus = statusBaru;
-    jumlahKonfirmasiStatus = 1;
-    return;
-  }
-
-  jumlahKonfirmasiStatus++;
-  if (jumlahKonfirmasiStatus >= 2) {
-    statusKesegaran = statusBaru;
-    jumlahKonfirmasiStatus = 0;
-    Serial.printf("[STATUS] Berubah menjadi %u (%s).\n",
-                  statusKesegaran, namaStatus(statusKesegaran));
-  }
-}
-
-void hitungRataRata() {
-  float totalSuhu = 0.0f;
-  float totalKelembapan = 0.0f;
-  long totalMQ135 = 0;
-  long totalMQ3 = 0;
-
-  for (int i = 0; i < jumlahSampel; i++) {
-    totalSuhu += bufferSuhu[i];
-    totalKelembapan += bufferKelembapan[i];
-    totalMQ135 += bufferMQ135[i];
-    totalMQ3 += bufferMQ3[i];
-  }
-
-  suhuRataRata = totalSuhu / jumlahSampel;
-  kelembapanRataRata = totalKelembapan / jumlahSampel;
-  mq135RataRata = totalMQ135 / jumlahSampel;
-  mq3RataRata = totalMQ3 / jumlahSampel;
-}
-
-void bacaSensor() {
-  const float suhu = dht.readTemperature();
-  const float kelembapan = dht.readHumidity();
-  const int mq135 = analogRead(MQ135_PIN);
-  const int mq3 = analogRead(MQ3_PIN);
-
-  if (isnan(suhu) || isnan(kelembapan) ||
-      suhu < 0.0f || suhu > 60.0f ||
-      kelembapan < 0.0f || kelembapan > 100.0f ||
-      mq135 < 0 || mq3 < 0) {
-    dataValid = false;
-    jumlahKonfirmasiStatus = 0;
-    Serial.printf("[SENSOR] Data tidak valid: suhu=%.1f C, kelembapan=%.1f%%, MQ-135=%d, MQ-3=%d. ID tidak bertambah.\n",
-                  suhu, kelembapan, mq135, mq3);
-    return;
-  }
-
-  dataValid = true;
-  idPengukuranTerakhir++;
-
-  bufferSuhu[indeksBuffer] = suhu;
-  bufferKelembapan[indeksBuffer] = kelembapan;
-  bufferMQ135[indeksBuffer] = mq135;
-  bufferMQ3[indeksBuffer] = mq3;
-  indeksBuffer = (indeksBuffer + 1) % JUMLAH_SAMPEL_AVG;
-  if (jumlahSampel < JUMLAH_SAMPEL_AVG) jumlahSampel++;
-
-  hitungRataRata();
-  evaluasiStatus();
-
-  Serial.printf("[SENSOR] ID=%lu, suhu=%.1f C, kelembapan=%.1f%%, MQ-135=%d, MQ-3=%d, status=%u (%s), sampel_avg=%d/%d\n",
-                idPengukuranTerakhir, suhuRataRata, kelembapanRataRata,
-                mq135RataRata, mq3RataRata, statusKesegaran,
-                namaStatus(statusKesegaran), jumlahSampel, JUMLAH_SAMPEL_AVG);
-}
-
-bool tambahKeAntrean(const DataRingkasan& data) {
-  if (data.id <= idPengukuranTerkirim) {
-    Serial.printf("[ANTREAN] ID #%lu dilewati karena sudah terkirim.\n", data.id);
-    return false;
-  }
-
-  for (int i = 0, index = headAntrean; i < jumlahAntrean;
-       i++, index = (index + 1) % MAX_ANTREAN) {
-    if (antreanOffline[index].id == data.id) {
-      Serial.printf("[ANTREAN] ID #%lu sudah ada; duplikat tidak ditambahkan.\n", data.id);
-      return false;
-    }
-  }
-
-  if (jumlahAntrean == MAX_ANTREAN) {
-    Serial.printf("[ANTREAN] Penuh; data terlama ID #%lu dibuang.\n",
-                  antreanOffline[headAntrean].id);
-    headAntrean = (headAntrean + 1) % MAX_ANTREAN;
-    jumlahAntrean--;
-  }
-
-  antreanOffline[tailAntrean] = data;
-  tailAntrean = (tailAntrean + 1) % MAX_ANTREAN;
-  jumlahAntrean++;
-  Serial.printf("[ANTREAN] ID #%lu disimpan (%d/%d).\n",
-                data.id, jumlahAntrean, MAX_ANTREAN);
-  return true;
-}
-
-void hapusDariAntrean() {
-  headAntrean = (headAntrean + 1) % MAX_ANTREAN;
-  jumlahAntrean--;
-  Serial.printf("[ANTREAN] Sisa data: %d/%d.\n", jumlahAntrean, MAX_ANTREAN);
-}
-
-bool kirimKeThingSpeak(const DataRingkasan& data) {
-  if (WiFi.status() != WL_CONNECTED) return false;
-  if (data.id <= idPengukuranTerkirim) {
-    Serial.printf("[THINGSPEAK] ID #%lu dilewati karena sudah terkirim.\n", data.id);
-    return true;
-  }
-
-  String url = String(THINGSPEAK_SERVER) +
-               "?api_key=" + String(THINGSPEAK_API_KEY) +
-               "&field1=" + String(data.suhu, 1) +
-               "&field2=" + String(data.kelembapan, 1) +
-               "&field3=" + String(data.mq135) +
-               "&field4=" + String(data.mq3) +
-               "&field5=" + String(data.id) +
-               "&field6=" + String(data.status);
-
-  HTTPClient http;
-  http.setConnectTimeout(5000);
-  http.setTimeout(5000);
-  if (!http.begin(url)) {
-    Serial.printf("[THINGSPEAK] Gagal memulai HTTP untuk ID #%lu.\n", data.id);
-    return false;
-  }
-
-  const int httpCode = http.GET();
-  String response = http.getString();
-  response.trim();
-  http.end();
-
-  char* end = nullptr;
-  const long entryId = strtol(response.c_str(), &end, 10);
-  const bool berhasil = httpCode == HTTP_CODE_OK &&
-                        end != response.c_str() &&
-                        *end == '\0' &&
-                        entryId > 0;
-
-  if (!berhasil) {
-    Serial.printf("[THINGSPEAK] Gagal ID #%lu: HTTP %d, respons=\"%s\".\n",
-                  data.id, httpCode, response.c_str());
-    return false;
-  }
-
-  idPengukuranTerkirim = data.id;
-  Serial.printf("[THINGSPEAK] Berhasil ID #%lu, entry=%ld.\n",
-                data.id, entryId);
-  return true;
-}
-
-void prosesAntrean() {
-  if (jumlahAntrean == 0 || WiFi.status() != WL_CONNECTED) return;
-  if (millis() - waktuTerakhirKirimAntrean < INTERVAL_KIRIM_ANTREAN) return;
-
-  waktuTerakhirKirimAntrean = millis();
-  const DataRingkasan data = antreanOffline[headAntrean];
-  if (kirimKeThingSpeak(data)) {
-    hapusDariAntrean();
-  } else {
-    Serial.printf("[ANTREAN] ID #%lu tetap tersimpan untuk dicoba ulang.\n", data.id);
-  }
-}
-
-void perbaruiKoneksiWiFi() {
-  const bool terkoneksi = WiFi.status() == WL_CONNECTED;
-  if (terkoneksi) {
-    if (!wifiSebelumnyaTerkoneksi) {
-      Serial.print("[WIFI] Terhubung. IP: ");
-      Serial.println(WiFi.localIP());
-    }
-    wifiSebelumnyaTerkoneksi = true;
-    return;
-  }
-
-  if (wifiSebelumnyaTerkoneksi) {
-    Serial.println("[WIFI] Koneksi terputus; data akan masuk antrean.");
-  }
-  wifiSebelumnyaTerkoneksi = false;
-
-  if (millis() - waktuTerakhirReconnect >= INTERVAL_RECONNECT) {
-    waktuTerakhirReconnect = millis();
-    Serial.println("[WIFI] Mencoba menyambung ulang...");
-    WiFi.reconnect();
-  }
-}
-
-void setup() {
-  Serial.begin(115200);
-
-  pinMode(LED_HIJAU, OUTPUT);
-  pinMode(LED_KUNING, OUTPUT);
-  pinMode(LED_MERAH, OUTPUT);
-  setLedStatus(true, true, true);
-  waktuMulaiTesLed = millis();
-  waktuTerakhirKedip = millis();
-
-  analogReadResolution(12);
-  dht.begin();
-
-  WiFi.mode(WIFI_STA);
-  WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
-  Serial.println("[WIFI] Memulai koneksi mode STA.");
-}
-
-void loop() {
-  const unsigned long sekarang = millis();
-
-  if (tesLedAktif && sekarang - waktuMulaiTesLed >= DURASI_TES_LED) {
-    tesLedAktif = false;
-    setLedStatus(false, false, false);
-  }
-
-  perbaruiKoneksiWiFi();
-
-  if (sekarang - waktuTerakhirSensor >= INTERVAL_BACA_SENSOR) {
-    waktuTerakhirSensor = sekarang;
-    bacaSensor();
-  }
-
-  if (sekarang - waktuTerakhirThingSpeak >= INTERVAL_THINGSPEAK) {
-    waktuTerakhirThingSpeak = sekarang;
-    if (dataValid) {
-      const DataRingkasan data = {
-        idPengukuranTerakhir,
-        suhuRataRata,
-        kelembapanRataRata,
-        mq135RataRata,
-        mq3RataRata,
-        statusKesegaran
-      };
-      tambahKeAntrean(data);
-    } else {
-      Serial.println("[THINGSPEAK] Ringkasan dilewati: data sensor tidak valid.");
-    }
-  }
-
-  prosesAntrean();
-  perbaruiLed();
-}
+void setup(){Serial.begin(115200);dht.begin();analogReadResolution(12);for(int p:{GREEN,YELLOW,RED}){pinMode(p,OUTPUT);digitalWrite(p,HIGH);}delay(1000);for(int p:{GREEN,YELLOW,RED})digitalWrite(p,LOW);WiFi.mode(WIFI_STA);WiFi.setAutoReconnect(true);WiFi.begin(WIFI_SSID,WIFI_PASSWORD);configTime(0,0,"pool.ntp.org","time.nist.gov");}
+void loop(){unsigned long now=millis();if(now-lastSample>=SAMPLE){lastSample=now;sample();}leds();if(now-lastWifi>=15000){lastWifi=now;if(WiFi.status()!=WL_CONNECTED)WiFi.reconnect();else Serial.println(WiFi.localIP());}if(now-lastRecord>=RECORD){lastRecord=now;enqueue();}if(count&&WiFi.status()==WL_CONNECTED&&time(nullptr)>1700000000&&now-lastSend>=SEND){lastSend=now;if(sendData(queue[head])){head=(head+1)%30;count--;}}delay(5);}
